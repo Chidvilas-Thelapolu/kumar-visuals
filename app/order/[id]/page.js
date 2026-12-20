@@ -1,50 +1,63 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { createClient } from '@supabase/supabase-js';
-const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
-const btn = { background: '#8b5a3c', color: '#fbf3e6', border: 0, borderRadius: 10, padding: '12px 18px', fontWeight: 700, cursor: 'pointer', margin: 4 };
-const card = { background: '#fbf3e6', border: '1px solid #dcc3a0', borderRadius: 14, padding: 20, maxWidth: 560, margin: '40px auto' };
+import { sb, authHeaders } from '@/lib/supabase-browser';
+import { SimpleHeader, Footer } from '@/components/Chrome';
+import { SITE } from '@/lib/site';
 
 export default function OrderPage({ params }) {
-  const [data, setData] = useState(null), [msg, setMsg] = useState('Checking your payment…');
-  async function headers() {
-    const { data: s } = await sb.auth.getSession();
-    if (!s.session) { location.href = '/'; return null; }
-    return { Authorization: 'Bearer ' + s.session.access_token };
-  }
-  async function load(sync) {
-    const h = await headers(); if (!h) return;
-    if (sync) await fetch(`/api/orders/${params.id}`, { method: 'POST', headers: h }); // server asks Razorpay directly
-    const d = await (await fetch(`/api/orders/${params.id}`, { headers: h })).json();
-    setData(d);
-    return d;
-  }
+  const [data, setData] = useState(null);
+  const [state, setState] = useState('checking'); // checking | paid | failed | pending | error
+  const [msg, setMsg] = useState('Confirming your payment with Razorpay…');
+  const [toast, setToast] = useState('');
+
   useEffect(() => {
-    let tries = 0, timer;
+    let tries = 0, timer, alive = true;
     const tick = async () => {
-      const d = await load(true);
-      if (!d || d.error) { setMsg(d?.error || 'Order not found'); return; }
-      if (d.status === 'paid') { setMsg('Payment successful ✅ Your files are ready.'); return; }
-      if (d.status === 'failed') { setMsg('Payment failed or was cancelled. No money was taken for a paid order, and no files were unlocked.'); return; }
-      if (++tries < 20) timer = setTimeout(tick, 3000); else setMsg('Payment is still pending. Your files unlock automatically once Razorpay confirms it; check My Purchases shortly.');
+      const h = await authHeaders();
+      if (!h) { location.href = '/'; return; }
+      await fetch(`/api/orders/${params.id}`, { method: 'POST', headers: h }).catch(() => {}); // server asks Razorpay directly
+      const d = await fetch(`/api/orders/${params.id}`, { headers: h }).then(r => r.json()).catch(() => null);
+      if (!alive) return;
+      setData(d);
+      if (!d || d.error) { setState('error'); setMsg(d?.error || 'We could not load this order.'); return; }
+      if (d.status === 'paid') { setState('paid'); setMsg('Payment received. Your files are ready.'); return; }
+      if (d.status === 'failed') { setState('failed'); setMsg('This payment failed or was cancelled, so nothing was unlocked. If money left your account, it is refunded automatically by your bank or Razorpay.'); return; }
+      if (d.status === 'amount_mismatch') { setState('failed'); setMsg(`The amount paid didn’t match this order, so it needs a manual check. Email ${SITE.email} with the reference below.`); return; }
+      if (++tries < 20) timer = setTimeout(tick, 3000);
+      else { setState('pending'); setMsg('Your payment is still being confirmed. Files unlock automatically once it clears; check My purchases in a few minutes.'); }
     };
     tick();
-    return () => clearTimeout(timer);
+    return () => { alive = false; clearTimeout(timer); };
   }, [params.id]);
 
   async function download(id) {
-    const h = await headers(); if (!h) return;
-    const d = await (await fetch('/api/download?id=' + id, { headers: h })).json();
-    d.url ? window.open(d.url, '_blank') : alert(d.error);
+    const h = await authHeaders(); if (!h) return (location.href = '/');
+    const d = await fetch('/api/download?id=' + id, { headers: h }).then(r => r.json()).catch(() => ({}));
+    if (d.url) { setToast('Starting your download…'); location.href = d.url; }
+    else setToast(d.error || 'Download failed. Please try again.');
   }
-  return (
-    <div style={{ padding: 16, background: 'linear-gradient(#f3e6d0,#e6d0b0)', minHeight: '100vh', color: '#5a3825' }}>
-      <div style={card}>
-        <h2 style={{ marginTop: 0 }}>Order {params.id.slice(-8)}</h2>
-        <p>{msg}</p>
-        {data?.status === 'paid' && data.items.map(i => (
-          <p key={i.id}>{i.title} <button style={btn} onClick={() => download(i.id)}>{i.kind === 'link' ? 'Open link' : 'Download Now'}</button></p>))}
-        <a href="/" style={{ color: '#8b5a3c' }}>Back to Kumar Visuals · My Purchases</a>
+
+  const dot = state === 'paid' ? 'dot ok' : state === 'failed' || state === 'error' ? 'dot bad' : 'dot';
+  return (<>
+    <SimpleHeader />
+    <main className="wrap" style={{ maxWidth: 640 }}>
+      <h1 className="page-title">{state === 'paid' ? 'Thanks for your order' : state === 'failed' ? 'Payment not completed' : 'Your order'}</h1>
+      <div className="panel">
+        <div className="status"><span className={dot} aria-hidden="true" /><p role="status">{msg}</p></div>
+        {state === 'paid' && data.items.map(i => (
+          <div className="row" key={i.id} style={{ marginTop: 12 }}>
+            <b>{i.title}</b>
+            <button className="btn btn-small" onClick={() => download(i.id)}>{i.kind === 'link' ? 'Open link' : 'Download'}</button>
+          </div>))}
+        <p className="meta" style={{ color: 'var(--muted)', fontSize: 14, marginTop: 18 }}>
+          Order ref {params.id}{data?.amount ? ` · ₹${data.amount}` : ''}
+        </p>
       </div>
-    </div>);
+      <p style={{ marginTop: 18 }}>
+        <a href="/#purchases">My purchases</a>{state === 'failed' && <> · <a href="/">Try again</a></>}
+      </p>
+    </main>
+    <Footer />
+    {toast && <div className="toast" role="status">{toast}</div>}
+  </>);
 }

@@ -21,5 +21,7 @@ alter table products enable row level security;
 alter table orders enable row level security;
 alter table purchases enable row level security;
 alter table payment_events enable row level security;
+alter table products add column if not exists compare_at_inr int;  -- optional 'was' price shown struck through
+create index if not exists orders_user_idx on orders(user_id, created_at desc);
 -- No policies on purpose: only the server (service role key) reads/writes these.
 -- Storage: create bucket "files" and keep it PRIVATE (never public).
